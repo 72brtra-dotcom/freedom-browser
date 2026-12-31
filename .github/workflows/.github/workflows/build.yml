@@ -1,0 +1,564 @@
+FREEDOM — نافذة متصفح عائمة (Always on Top)
+=============================================
+
+المتطلبات على جهاز الويندوز اللي رح تبني عليه:
+  1) Python 3.11 أو أحدث (مع تفعيل "Add python.exe to PATH" وقت التثبيت).
+  2) Inno Setup 6 (مجاني) — عشان ينبني لك ملف تثبيت حقيقي FREEDOM_Setup.exe.
+     حمّله من: https://jrsoftware.org/isdl.php
+     (لو ما ثبّتّه، البرنامج برضه رح يتبني ك EXE عادي، بس بدون Installer).
+  3) اتصال إنترنت وقت البناء فقط (لتنزيل المكتبات)، مش وقت الاستخدام العادي.
+
+طريقة البناء:
+  شغّل Build_FREEDOM_EXE.bat بالدبل كليك، وانتظر لين يخلص (ممكن ياخد
+  بضع دقايق أول مرة لأنه بينزّل مكتبات Qt/WebEngine الكبيرة).
+
+  الناتج:
+    dist\FREEDOM\FREEDOM.exe          <- البرنامج (ممكن تشغله مباشرة بدون تثبيت)
+    installer_output\FREEDOM_Setup.exe <- ملف تثبيت احترافي (لو كان Inno Setup مثبت)
+
+  ملف التثبيت FREEDOM_Setup.exe بيعمل:
+    - تثبيت داخل Program Files
+    - اختصار بقائمة ابدأ
+    - اختصار اختياري على سطح المكتب
+    - إلغاء تثبيت نظامي من لوحة التحكم / Settings
+
+ليش صار onedir بدل onefile:
+  QtWebEngine (محرك المتصفح) بتجربة عملية مش موثوق وقت التشغيل مع
+  --onefile (استخراج مؤقت كل مرة ممكن يعطل عملية WebEngine الفرعية).
+  onedir أكثر استقراراً، وملف التثبيت هو اللي بيوفر لك "تجربة تثبيت
+  بملف واحد" من برّا، حتى لو جوّاته مجلد.
+
+شو تم تصليحه عن النسخة السابقة:
+  - زري "نسخ" و"لصق" كانوا ما بيشتغلوا إطلاقاً (خطأ AttributeError صامت).
+  - اختصار الإظهار/الإخفاء (Ctrl+Alt+Space) كان متسجل مرتين بنفس الوقت
+    فكان بيلغي حاله لما تكون النافذة هي المركّزة. صار يتسجل مرة وحدة.
+  - تسجيل الدخول للمواقع كان ما بينحفظ بعد إغلاق البرنامج لأنه المتصفح
+    كان شغال بوضع مؤقت شبيه بالتصفح الخفي. صار في ملف جلسة دائم
+    (بينحفظ تحت %APPDATA%\FREEDOM) وتأكدت إنه الكوكيز والدخول بيرجعوا
+    بعد إعادة التشغيل.
+  - كتابة رابط ناقص بشريط العنوان متل "weather today" كانت بتطلع رابط
+    مكسور. صار فيه تفريق بين رابط حقيقي وعبارة بحث.
+  - الروابط اللي بتفتح بتبويب جديد (target=_blank) ما كانت بتفتح، صارت
+    بتفتح بتبويب جديد داخل نفس النافذة.
+  - ما كان في أي معالجة للتنزيلات، صار في صندوق حفظ عادي.
+  - أي خطأ غير متوقع صار ينكتب بملف %APPDATA%\FREEDOM\error.log بدل ما
+    يختفي بصمت.
+
+حدود مهمة (مقصودة):
+  هاي نافذة عادية بخاصية "البقاء بالأعلى" القياسية بويندوز، متل أي
+  برنامج ثاني (مشغل موسيقى، ملاحظات، إلخ). ما فيها أي كود يحاول يتجاوز
+  أو يخفي نفسه عن برامج القفل أو المراقبة أو الحماية (مثل برامج قفل
+  الامتحانات أو مراقبة الشركات)، وما رح تتخطى أي نظام من هاد النوع
+  إذا كان فعلاً شغال وعنده صلاحية يمنع النوافذ الطافية. هاد تصميم
+  مقصود مش قصور تقني.
+
+PySide6>=6.6
+PySide6-Addons>=6.6
+PySide6-WebEngine>=6.12.1
+keyboard>=0.13.5
+PyInstaller>=6.0
+
+@echo off
+setlocal
+cd /d "%~dp0"
+
+REM Avoid inherited hash enforcement and discard possibly incomplete cached downloads.
+set PIP_REQUIRE_HASHES=
+set PIP_NO_CACHE_DIR=1
+set PIP_DISABLE_PIP_VERSION_CHECK=1
+
+echo Building FREEDOM for Windows...
+echo.
+echo [1/3] Installing required packages with clean downloads...
+py -m pip install --no-cache-dir --retries 20 --timeout 180 -r requirements.txt
+if errorlevel 1 goto failed_pip
+
+echo.
+echo [2/3] Creating FREEDOM.exe (onedir build - required for the embedded web engine)...
+if exist dist\FREEDOM rmdir /s /q dist\FREEDOM
+py -m PyInstaller --noconfirm --clean --onedir --windowed --name FREEDOM --icon freedom.ico --add-data "freedom.ico;." --collect-all PySide6 main.py
+if errorlevel 1 goto failed_build
+if not exist dist\FREEDOM\FREEDOM.exe goto failed_build
+
+echo.
+echo [3/3] Building the Windows installer (FREEDOM_Setup.exe)...
+set ISCC="%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not exist %ISCC% set ISCC="%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not exist %ISCC% goto no_inno
+
+%ISCC% installer.iss
+if errorlevel 1 goto failed_installer
+
+echo.
+echo =====================================================================
+echo SUCCESS
+echo   App files:     dist\FREEDOM\FREEDOM.exe  (can be run directly)
+echo   Installer:     installer_output\FREEDOM_Setup.exe
+echo =====================================================================
+pause
+exit /b 0
+
+:no_inno
+echo.
+echo =====================================================================
+echo The app was built successfully: dist\FREEDOM\FREEDOM.exe
+echo.
+echo The installer (FREEDOM_Setup.exe) was NOT created because Inno Setup 6
+echo is not installed on this PC. Install it (free) from:
+echo     https://jrsoftware.org/isdl.php
+echo then run this file again to also produce FREEDOM_Setup.exe.
+echo =====================================================================
+pause
+exit /b 0
+
+:failed_pip
+echo.
+echo Build did not complete: package installation failed.
+echo If your internet disconnects, run this file again; completed
+echo packages will not need to be downloaded again.
+pause
+exit /b 1
+
+:failed_build
+echo.
+echo Build did not complete: PyInstaller step failed.
+echo Scroll up to see the actual error printed above.
+pause
+exit /b 1
+
+:failed_installer
+echo.
+echo FREEDOM.exe was built successfully in dist\FREEDOM\, but creating
+echo FREEDOM_Setup.exe failed. Scroll up to see the Inno Setup error.
+pause
+exit /b 1
+
+طريقة بناء FREEDOM_Setup.exe تلقائياً عبر GitHub (بدون جهاز ويندوز)
+====================================================================
+
+الفكرة: GitHub بيشغّللك جهاز ويندوز حقيقي بالسحابة لمدة دقايق، يبني
+عليه البرنامج والـ Installer، وبعدين تنزل الملف الجاهز من نفس الصفحة.
+مجاني بالكامل للمستودعات العامة (Public).
+
+الخطوة 1 — إنشاء حساب ومستودع (Repository):
+  1) روح لـ https://github.com وسوّي حساب مجاني لو ما عندك.
+  2) اضغط على "+" بأعلى الصفحة ثم "New repository".
+  3) اكتب اسم متل "freedom-browser"، اختار Public، ما تحتاج تحدد
+     README ولا License، واضغط "Create repository".
+
+الخطوة 2 — رفع ملفات البرنامج (5 ملفات عادية):
+  بصفحة المستودع الجديد:
+  1) اضغط "Add file" ثم "Upload files".
+  2) اسحب هالملفات الخمسة من مجلد FREEDOM اللي عندك وفلّتها بنفس الصفحة:
+       main.py
+       requirements.txt
+       freedom.ico
+       installer.iss
+       Build_FREEDOM_EXE.bat
+       README.txt
+  3) تحت بكتب رسالة زي "رفع ملفات FREEDOM" واضغط "Commit changes".
+
+الخطوة 3 — إضافة ملف البناء الآلي (.github/workflows/build.yml):
+  هاد الملف المسار تبعه فيه مجلد مخفي (.github)، فما منقدر نسحبه
+  عادي، رح نستخدم خاصية "إنشاء ملف بمسار" المدمجة بـ GitHub:
+  1) بنفس المستودع، اضغط "Add file" ثم "Create new file".
+  2) بخانة اسم الملف العلوية، اكتب بالضبط:
+       .github/workflows/build.yml
+     (لما تكتب / هيك، GitHub بينشئلك المجلدات تلقائياً).
+  3) افتح ملف build.yml اللي بعثتلك (موجود بنفس الحزمة) وانسخ محتواه
+     كامل، والصقه بصندوق التحرير الكبير.
+  4) اضغط "Commit changes".
+
+الخطوة 4 — تشغيل البناء:
+  بمجرد ما تعمل Commit للخطوة 3، البناء رح يبلش يشتغل تلقائياً.
+  لو بدك تشغله يدوياً أي وقت لاحق:
+  1) روح لتبويب "Actions" بأعلى صفحة المستودع.
+  2) من القائمة اليسار اختار "Build FREEDOM Installer".
+  3) اضغط "Run workflow" (زر رمادي يمين) ثم "Run workflow" تأكيد.
+
+الخطوة 5 — تحميل FREEDOM_Setup.exe:
+  1) بتبويب "Actions"، افتح آخر عملية تشغيل (Run) — بتاخد حوالي
+     5-10 دقايق أول مرة (بتنزّل Python وQt وInno Setup على جهاز
+     ويندوز المؤقت).
+  2) إذا خلصت بعلامة ✓ خضراء، انزل لتحت الصفحة لقسم "Artifacts".
+  3) اضغط على "FREEDOM_Setup" لتنزيل ملف zip.
+  4) فك ضغط ملف الـ zip هاد، جواه رح تلاقي FREEDOM_Setup.exe —
+     هاد هو ملف التثبيت الجاهز، شغله عادي بالدبل كليك على أي جهاز
+     ويندوز تحب تثبت عليه البرنامج.
+
+لو صار خطأ (علامة X حمراء):
+  افتح الـ Run وبيوريك بالضبط أي خطوة فشلت ورسالة الخطأ، انسخها
+  وابعتهالي وبساعدك تحلها.
+
+ملاحظة: كل مرة تعمل تعديل وتعمل Commit على main، البناء رح يعيد
+نفسه تلقائياً وينتج نسخة جديدة — ما في داعي تعيد أي خطوة يدوياً.
+
+; FREEDOM installer script - compiled with Inno Setup 6 (ISCC.exe)
+; Produces installer_output\FREEDOM_Setup.exe from the PyInstaller onedir output in dist\FREEDOM
+
+#define MyAppName "FREEDOM"
+#define MyAppVersion "1.0"
+#define MyAppExeName "FREEDOM.exe"
+#define MyAppPublisher "FREEDOM"
+
+[Setup]
+AppId={{7E3B2B20-6A6F-4B5E-8D93-9B6A6C6B9A44}}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+OutputDir=installer_output
+OutputBaseFilename=FREEDOM_Setup
+SetupIconFile=freedom.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=lowest
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "إنشاء اختصار على سطح المكتب"; GroupDescription: "اختصارات إضافية:"; Flags: unchecked
+
+[Files]
+Source: "dist\FREEDOM\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{group}\إلغاء تثبيت {#MyAppName}"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "تشغيل {#MyAppName} الآن"; Flags: nowait postinstall skipifsilent
+
+import sys, os, re, json, time, traceback
+from pathlib import Path
+from urllib.parse import quote
+
+from PySide6.QtCore import Qt, QUrl, QTimer, QObject, Signal
+from PySide6.QtGui import QAction, QKeySequence, QIcon
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+                                QLineEdit, QPushButton, QTabWidget, QLabel, QMessageBox,
+                                QStatusBar, QFileDialog)
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+
+APP_NAME = "FREEDOM"
+DATA_DIR = Path(os.getenv("APPDATA", str(Path.home()))) / "FREEDOM"
+STATE_FILE = DATA_DIR / "session_v5.json"
+LOG_FILE = DATA_DIR / "error.log"
+START_URL = "https://www.google.com"
+HOTKEY_TEXT = "Ctrl+Alt+Space"
+
+# Recognize "example.com" / "example.com/path" typed without a scheme.
+DOMAIN_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9\-]+)+(/.*)?$")
+LOCAL_RE = re.compile(r"^(localhost|(\d{1,3}\.){3}\d{1,3})(:\d+)?(/.*)?$")
+
+
+def resource_path(name):
+    """Resolve a bundled resource both when run from source and when frozen by PyInstaller."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+def log_exception(exc_type, exc_value, exc_tb):
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+            f.write("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+    except Exception:
+        pass
+
+
+sys.excepthook = log_exception
+
+
+def build_target_url(text):
+    """Turn whatever the user typed in the address bar into a sane URL."""
+    value = text.strip()
+    if not value:
+        return None
+    if value.startswith(("http://", "https://", "file:", "about:")) or "://" in value:
+        return value
+    if " " not in value and (DOMAIN_RE.match(value) or LOCAL_RE.match(value)):
+        return "https://" + value if not LOCAL_RE.match(value) else "http://" + value
+    # Doesn't look like a URL -> treat it as a search query.
+    return "https://www.google.com/search?q=" + quote(value)
+
+
+class HotkeyBridge(QObject):
+    toggle = Signal()
+
+
+class BrowserPage(QWebEnginePage):
+    """Lets target=_blank links and JS window.open() open in a new tab instead of silently failing."""
+    def __init__(self, profile, main_window, parent=None):
+        super().__init__(profile, parent)
+        self._main_window = main_window
+
+    def createWindow(self, _type):
+        new_tab = self._main_window.add_tab(START_URL)
+        return new_tab.page
+
+
+class BrowserTab(QWidget):
+    def __init__(self, profile, main_window, url=START_URL, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.view = QWebEngineView(self)
+        self.page = BrowserPage(profile, main_window, self.view)
+        self.view.setPage(self.page)
+        self.view.setUrl(QUrl(url))
+        layout.addWidget(self.view)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME + " | Floating Workspace")
+        icon_path = resource_path("freedom.ico")
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+        self.resize(820, 560)
+        self.setMinimumSize(460, 320)
+        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint |
+                            Qt.WindowMinimizeButtonHint | Qt.WindowCloseButtonHint)
+        self.setAttribute(Qt.WA_DeleteOnClose, False)
+
+        # Persistent profile: without this QtWebEngine uses an in-memory (incognito-like)
+        # profile and every login/cookie is lost as soon as the app closes.
+        self.profile = QWebEngineProfile(APP_NAME + "Profile", self)
+        self.profile.setPersistentStoragePath(str(DATA_DIR / "webdata"))
+        self.profile.setCachePath(str(DATA_DIR / "cache"))
+        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+        self.profile.downloadRequested.connect(self.handle_download)
+
+        root = QWidget()
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(9, 9, 9, 9)
+        outer.setSpacing(7)
+
+        top = QHBoxLayout()
+        name = QLabel("FREEDOM  /  FLOATING WORKSPACE")
+        name.setStyleSheet("font-size: 13px; font-weight: 800; letter-spacing: 1px;")
+        top.addWidget(name)
+        top.addStretch()
+        self.pin = QPushButton("📌 Always on Top")
+        self.pin.setCheckable(True)
+        self.pin.setChecked(True)
+        self.pin.clicked.connect(self.set_topmost)
+        top.addWidget(self.pin)
+        hide_btn = QPushButton("إخفاء")
+        hide_btn.clicked.connect(self.hide)
+        top.addWidget(hide_btn)
+        outer.addLayout(top)
+
+        nav = QHBoxLayout()
+        self.add_nav_button(nav, "‹", lambda: self.current_view() and self.current_view().back())
+        self.add_nav_button(nav, "›", lambda: self.current_view() and self.current_view().forward())
+        self.add_nav_button(nav, "⟳", lambda: self.current_view() and self.current_view().reload())
+        self.address = QLineEdit()
+        self.address.setPlaceholderText("اكتب رابط الموقع أو عبارة بحث...")
+        self.address.returnPressed.connect(self.navigate)
+        nav.addWidget(self.address, 1)
+        self.add_nav_button(nav, "فتح", self.navigate)
+        outer.addLayout(nav)
+
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.tabCloseRequested.connect(self.close_tab)
+        self.tabs.currentChanged.connect(self.sync_address)
+        outer.addWidget(self.tabs, 1)
+
+        bottom = QHBoxLayout()
+        self.add_nav_button(bottom, "+ تبويب", lambda: self.add_tab(START_URL))
+        self.add_nav_button(bottom, "نسخ", self.copy_selection)
+        self.add_nav_button(bottom, "لصق", self.paste_clipboard)
+        self.add_nav_button(bottom, "إعدادات الشبكة", lambda: self.open_settings("ms-settings:network"))
+        self.add_nav_button(bottom, "إعدادات Windows", lambda: self.open_settings("ms-settings:"))
+        bottom.addStretch()
+        outer.addLayout(bottom)
+
+        self.setCentralWidget(root)
+        self.setStatusBar(QStatusBar())
+        self.statusBar().showMessage(f"اختصار الإظهار/الإخفاء: {HOTKEY_TEXT}")
+
+        self.restore_session()
+        if self.tabs.count() == 0:
+            self.add_tab(START_URL)
+
+        self.autosave = QTimer(self)
+        self.autosave.timeout.connect(self.save_session)
+        self.autosave.start(5000)
+
+        self.setStyleSheet("""
+            QMainWindow, QWidget { background: #101827; color: #f4f6fb; }
+            QLineEdit { background: #202c40; color: white; padding: 8px; border: 1px solid #3b4a63; border-radius: 6px; }
+            QPushButton { background: #26364e; color: white; padding: 7px 10px; border: 1px solid #40516d; border-radius: 6px; }
+            QPushButton:hover { background: #344968; }
+            QTabWidget::pane { border: 1px solid #35445b; }
+            QTabBar::tab { background: #202c40; padding: 8px 11px; }
+            QTabBar::tab:selected { background: #344968; }
+            QStatusBar { color: #bdc8d8; }
+        """)
+
+    def add_nav_button(self, layout, label, callback):
+        button = QPushButton(label)
+        button.clicked.connect(callback)
+        layout.addWidget(button)
+        return button
+
+    def add_tab(self, url):
+        tab = BrowserTab(self.profile, self, url)
+        idx = self.tabs.addTab(tab, "تبويب جديد")
+        self.tabs.setCurrentIndex(idx)
+        tab.view.urlChanged.connect(lambda q, v=tab.view: self.update_address(v, q))
+        tab.view.titleChanged.connect(lambda title, v=tab.view: self.update_title(v, title))
+        self.save_session()
+        return tab
+
+    def current_view(self):
+        tab = self.tabs.currentWidget()
+        return tab.view if tab else None
+
+    def navigate(self):
+        target = build_target_url(self.address.text())
+        if target and self.current_view():
+            self.current_view().setUrl(QUrl(target))
+
+    def sync_address(self, _):
+        if self.current_view():
+            self.address.setText(self.current_view().url().toString())
+
+    def update_address(self, view, url):
+        if view is self.current_view():
+            self.address.setText(url.toString())
+        self.save_session()
+
+    def update_title(self, view, title):
+        idx = self.tabs.indexOf(view.parentWidget())
+        if idx >= 0:
+            self.tabs.setTabText(idx, (title or "تبويب")[:22])
+
+    def close_tab(self, idx):
+        if self.tabs.count() == 1:
+            self.current_view().setUrl(QUrl(START_URL))
+            return
+        widget = self.tabs.widget(idx)
+        self.tabs.removeTab(idx)
+        widget.deleteLater()
+        self.save_session()
+
+    def set_topmost(self, checked):
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, checked)
+        self.pin.setText("📌 Always on Top" if checked else "تثبيت بالأعلى")
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def toggle_visibility(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def copy_selection(self):
+        view = self.current_view()
+        if view:
+            view.triggerPageAction(QWebEnginePage.WebAction.Copy)
+
+    def paste_clipboard(self):
+        view = self.current_view()
+        if view:
+            view.triggerPageAction(QWebEnginePage.WebAction.Paste)
+
+    def open_settings(self, uri):
+        try:
+            os.startfile(uri)
+        except Exception as exc:
+            QMessageBox.warning(self, "تعذر الفتح", str(exc))
+
+    def handle_download(self, download):
+        suggested = download.downloadFileName() if hasattr(download, "downloadFileName") else "download"
+        path, _ = QFileDialog.getSaveFileName(self, "حفظ الملف", suggested)
+        if path:
+            download.setDownloadDirectory(os.path.dirname(path))
+            download.setDownloadFileName(os.path.basename(path))
+            download.accept()
+        else:
+            download.cancel()
+
+    def save_session(self):
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            urls = [self.tabs.widget(i).view.url().toString() for i in range(self.tabs.count())]
+            STATE_FILE.write_text(json.dumps({"urls": urls, "active": self.tabs.currentIndex()},
+                                             ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def restore_session(self):
+        try:
+            if not STATE_FILE.exists():
+                return
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            for url in data.get("urls", [])[:12]:
+                if isinstance(url, str) and url.startswith(("http://", "https://")):
+                    self.add_tab(url)
+            if self.tabs.count():
+                self.tabs.setCurrentIndex(min(max(0, int(data.get("active", 0))), self.tabs.count() - 1))
+        except Exception:
+            pass
+
+    def closeEvent(self, event):
+        self.save_session()
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    icon_path = resource_path("freedom.ico")
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QIcon(icon_path))
+
+    window = MainWindow()
+    window.show()
+
+    bridge = HotkeyBridge()
+    bridge.toggle.connect(window.toggle_visibility)
+
+    # Register ONE global hotkey via the `keyboard` package. A local Qt QAction shortcut
+    # is only added as a fallback when the global hook fails to register (e.g. blocked by
+    # the OS) - registering both at once double-fires on every press and cancels itself out.
+    global_hotkey_ok = False
+    try:
+        import keyboard
+        keyboard.add_hotkey("ctrl+alt+space", lambda: bridge.toggle.emit())
+        global_hotkey_ok = True
+    except Exception:
+        global_hotkey_ok = False
+
+    if not global_hotkey_ok:
+        local_shortcut = QAction(window)
+        local_shortcut.setShortcut(QKeySequence(HOTKEY_TEXT))
+        local_shortcut.triggered.connect(window.toggle_visibility)
+        window.addAction(local_shortcut)
+        window.statusBar().showMessage(
+            f"تعذر تسجيل اختصار عام بالنظام؛ {HOTKEY_TEXT} يعمل فقط والنافذة مركّزة.")
+
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
